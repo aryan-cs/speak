@@ -13,7 +13,7 @@ enum ShortcutAction: Hashable {
     case recorderPanelEscape
     case recorderPanelReturn
     case recorderPanelMode(Int)
-    /// Right Option tapped while the recorder is open, alone or with Command still held.
+    /// User-chosen modifier tapped while the recorder is open, alone or with Command still held.
     case recorderPanelNextMode(withCommand: Bool)
 
     var userDefaultsKey: String {

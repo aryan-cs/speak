@@ -41,8 +41,19 @@ struct CustomSoundSettingsView: View {
             Picker("Sound", selection: soundSelectionBinding(for: type)) {
                 Text("None").tag(SoundMenuSelection.none)
 
-                ForEach(CustomSoundManager.BuiltInSound.allCases) { sound in
+                ForEach(CustomSoundManager.BuiltInSound.bundled) { sound in
                     Text(sound.displayName).tag(SoundMenuSelection.builtIn(sound))
+                }
+
+                let systemSounds = CustomSoundManager.BuiltInSound.system.filter {
+                    $0.isAvailable || selection == .builtIn($0)
+                }
+                if !systemSounds.isEmpty {
+                    Section("macOS") {
+                        ForEach(systemSounds) { sound in
+                            Text(sound.displayName).tag(SoundMenuSelection.builtIn(sound))
+                        }
+                    }
                 }
 
                 if isCustom || fileName != nil {
@@ -52,7 +63,7 @@ struct CustomSoundSettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 116, alignment: .trailing)
+            .frame(width: 136, alignment: .trailing)
             .fixedSize()
             .help("Select sound")
 

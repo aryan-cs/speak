@@ -42,6 +42,7 @@ class TranscriptionPipeline {
     /// - Parameters:
     ///   - transcription: The pending Transcription SwiftData object to populate and save.
     ///   - audioURL: The recorded audio file.
+    ///   - transcriptionAudioURL: Audio to transcribe instead of `audioURL` (other voices muted), if any.
     ///   - transcriptionConfiguration: Mode-resolved transcription engine settings for this phase.
     ///   - transcriptionFallbackModel: An on-device model to use when a cloud model fails.
     ///   - session: An active streaming session if one was prepared, otherwise nil.
@@ -52,6 +53,7 @@ class TranscriptionPipeline {
     func run(
         transcription: Transcription,
         audioURL: URL,
+        transcriptionAudioURL: URL? = nil,
         transcriptionConfiguration: TranscriptionRuntimeConfiguration,
         transcriptionFallbackModel: (any TranscriptionModel)? = nil,
         formattingConfiguration resolveFormattingConfiguration: @escaping () -> TranscriptionFormattingConfiguration,
@@ -102,20 +104,21 @@ class TranscriptionPipeline {
             return
         }
 
+        let sourceURL = transcriptionAudioURL ?? audioURL
         do {
             let transcriptionStart = Date()
             let transcribed = try await serviceRegistry.transcribe(
-                audioURL: audioURL,
+                audioURL: sourceURL,
                 primaryModel: model,
                 language: transcriptionConfiguration.language,
                 fallbackModel: transcriptionFallbackModel,
                 shouldCancel: shouldCancel
             ) {
                 if let session {
-                    return try await session.transcribe(audioURL: audioURL)
+                    return try await session.transcribe(audioURL: sourceURL)
                 }
                 return try await self.serviceRegistry.transcribe(
-                    audioURL: audioURL,
+                    audioURL: sourceURL,
                     model: model,
                     context: transcriptionConfiguration.requestContext
                 )
@@ -123,7 +126,7 @@ class TranscriptionPipeline {
             var text = transcribed.text
             transcribedModel = transcribed.model
             text = TranscriptionOutputFilter.filter(text)
-            text = await SilenceHallucinationGuard.filter(text, audioURL: audioURL)
+            text = await SilenceHallucinationGuard.filter(text, audioURL: sourceURL)
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
 
             if shouldCancel() {

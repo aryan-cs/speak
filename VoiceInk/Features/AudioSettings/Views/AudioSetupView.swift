@@ -8,6 +8,9 @@ struct AudioSetupView: View {
     @ObservedObject private var playbackController = PlaybackController.shared
     @State private var microphoneSourceBeforePriorityOrder: MicrophoneSourceSelection = .systemDefault
     @State private var refreshIconRotation = 0.0
+    @ObservedObject private var ownVoiceFilter = OwnVoiceFilter.shared
+    @AppStorage(OwnVoiceSettings.isEnabledKey) private var isOwnVoiceFilterEnabled = false
+    @AppStorage(OwnVoiceSettings.isVoiceIsolationEnabledKey) private var isVoiceIsolationEnabled = false
 
     var body: some View {
         Form {
@@ -29,6 +32,12 @@ struct AudioSetupView: View {
                 CustomSoundSettingsView()
             } header: {
                 Text("Recording Sounds")
+            }
+
+            Section {
+                noisyRoomRows
+            } header: {
+                Text("Noisy Rooms")
             }
 
             Section {
@@ -64,6 +73,56 @@ struct AudioSetupView: View {
             if !usesPriorityOrder {
                 microphoneSourceBeforePriorityOrder = currentMicrophoneSource
             }
+        }
+    }
+
+    @ViewBuilder
+    private var noisyRoomRows: some View {
+        Toggle(isOn: $isOwnVoiceFilterEnabled) {
+            HStack(spacing: 4) {
+                Text("Only Transcribe My Voice")
+                InfoTip(
+                    "Speak learns your voice from your past recordings and mutes other people before transcribing. Someone talking over you at the same moment can still come through. Everything stays on this Mac."
+                )
+            }
+        }
+        .onChange(of: isOwnVoiceFilterEnabled) { _, enabled in
+            if enabled { ownVoiceFilter.prepareIfEnabled() } else { ownVoiceFilter.disable() }
+        }
+
+        if isOwnVoiceFilterEnabled {
+            LabeledContent("Voice Profile") {
+                HStack(spacing: 8) {
+                    Text(ownVoiceStatusText)
+                        .foregroundStyle(.secondary)
+                    if case .learning = ownVoiceFilter.status {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Relearn") { ownVoiceFilter.relearn() }
+                    }
+                }
+            }
+        }
+
+        Toggle(isOn: $isVoiceIsolationEnabled) {
+            HStack(spacing: 4) {
+                Text("Apple Voice Isolation")
+                InfoTip(
+                    "Runs macOS voice isolation on the microphone while recording. It removes background noise but not other voices, and in Speak's tests it lowered transcription accuracy with Parakeet."
+                )
+            }
+        }
+    }
+
+    private var ownVoiceStatusText: String {
+        switch ownVoiceFilter.status {
+        case .off: return String(localized: "Off")
+        case .learning(let progress):
+            return String(format: String(localized: "Learning your voice… %d%%"), Int(progress * 100))
+        case .ready(let recordings):
+            return String(format: String(localized: "Learned from %d recordings"), recordings)
+        case .needsRecordings: return String(localized: "Needs more recordings first")
+        case .failed: return String(localized: "Couldn't load the voice model")
         }
     }
 

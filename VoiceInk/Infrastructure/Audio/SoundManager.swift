@@ -23,7 +23,7 @@ class SoundManager: ObservableObject {
         playbackEngine.setup(
             defaultStartURL: customSoundManager.builtInSoundURL(for: .start),
             defaultStopURL: customSoundManager.builtInSoundURL(for: .stop),
-            defaultEscURL: CustomSoundManager.BuiltInSound.sound7.bundleURL,
+            defaultEscURL: CustomSoundManager.BuiltInSound.sound7.fileURL,
             customStartURL: customSoundManager.getCustomSoundURL(for: .start),
             customStopURL: customSoundManager.getCustomSoundURL(for: .stop)
         )

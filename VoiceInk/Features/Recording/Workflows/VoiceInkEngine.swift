@@ -96,6 +96,8 @@ class VoiceInkEngine: NSObject, ObservableObject {
     @Published var shouldCancelRecording = false
     @Published var partialTranscript: String = ""
     var currentSession: TranscriptionSession?
+    /// Mutes other people's voices in the recording that is in progress, when enabled.
+    private var activeOwnVoiceSession: OwnVoiceFilterSession?
     private var currentSessionTranscriptionConfiguration: TranscriptionRuntimeConfiguration?
     private var activeRecordingStartID: UUID?
     private var activePipelineTranscriptionID: UUID?
@@ -251,7 +253,11 @@ class VoiceInkEngine: NSObject, ObservableObject {
                             self.recordedFile = permanentURL
 
                             let realtimeAudioGate = RealtimeAudioChunkGate()
-                            self.recorder.onAudioChunk = realtimeAudioGate.receive
+                            self.activeOwnVoiceSession?.cancel()
+                            let ownVoiceSession = OwnVoiceFilter.shared.makeSession()
+                            self.activeOwnVoiceSession = ownVoiceSession
+                            self.recorder.onAudioChunk = Self.audioChunkHandler(
+                                streaming: realtimeAudioGate, ownVoice: ownVoiceSession)
 
                             self.recordingState = .starting
 
@@ -352,12 +358,14 @@ class VoiceInkEngine: NSObject, ObservableObject {
                                     }
                                 } else {
                                     _ = realtimeAudioGate.reset()
-                                    self.recorder.onAudioChunk = nil
+                                    self.recorder.onAudioChunk = Self.audioChunkHandler(
+                                        streaming: nil, ownVoice: ownVoiceSession)
                                 }
                             } else {
                                 self.currentSession = nil
                                 self.currentSessionTranscriptionConfiguration = nil
-                                self.recorder.onAudioChunk = nil
+                                self.recorder.onAudioChunk = Self.audioChunkHandler(
+                                    streaming: nil, ownVoice: ownVoiceSession)
                                 _ = realtimeAudioGate.reset()
                             }
 
@@ -561,9 +569,29 @@ class VoiceInkEngine: NSObject, ObservableObject {
         let transcriptionID = transcription.id
         activePipelineTranscriptionID = transcriptionID
 
+        // Mute other people before transcribing; the saved recording keeps everything.
+        var transcriptionAudioURL: URL?
+        if let ownVoiceSession = activeOwnVoiceSession {
+            activeOwnVoiceSession = nil
+            let result = await ownVoiceSession.finish(recordingURL: audioURL)
+            logger.notice(
+                "Own voice filter stopLatency=\(Int(result.stopLatency * 1000), privacy: .public)ms muted=\(result.mutedSeconds, format: .fixed(precision: 1), privacy: .public)s voices=\(result.summary, privacy: .public)"
+            )
+            if let filteredURL = result.filteredURL {
+                transcriptionAudioURL = filteredURL
+                // The live stream heard everyone; transcribe the filtered audio instead.
+                session?.cancel()
+                session = nil
+            }
+        }
+        defer {
+            if let transcriptionAudioURL { try? FileManager.default.removeItem(at: transcriptionAudioURL) }
+        }
+
         await pipeline.run(
             transcription: transcription,
             audioURL: audioURL,
+            transcriptionAudioURL: transcriptionAudioURL,
             transcriptionConfiguration: transcriptionConfiguration,
             transcriptionFallbackModel: ModelFallbackSettings.transcriptionFallback(
                 for: transcriptionConfiguration.model,
@@ -858,7 +886,26 @@ class VoiceInkEngine: NSObject, ObservableObject {
         currentSessionTranscriptionConfiguration = nil
     }
 
+    /// Sends recorder audio to the live stream (if any) and the own-voice filter (if on).
+    private static func audioChunkHandler(
+        streaming gate: RealtimeAudioChunkGate?,
+        ownVoice: OwnVoiceFilterSession?
+    ) -> ((Data) -> Void)? {
+        switch (gate, ownVoice) {
+        case (nil, nil): return nil
+        case (let gate?, nil): return gate.receive
+        case (nil, let ownVoice?): return ownVoice.append
+        case (let gate?, let ownVoice?):
+            return { data in
+                gate.receive(data)
+                ownVoice.append(data)
+            }
+        }
+    }
+
     private func cancelCurrentSession() {
+        activeOwnVoiceSession?.cancel()
+        activeOwnVoiceSession = nil
         currentSession?.cancel()
         currentSession = nil
         currentSessionTranscriptionConfiguration = nil

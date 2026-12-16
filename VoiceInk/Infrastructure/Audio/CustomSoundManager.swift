@@ -13,11 +13,25 @@ class CustomSoundManager: ObservableObject {
         case sound5
         case sound6
         case sound7
+        // macOS's own sounds, played from the system rather than bundled.
+        case dictationStart = "appleDictationStart"
+        case dictationStop = "appleDictationStop"
+        case recordingStart = "appleRecordingStart"
+        case recordingStop = "appleRecordingStop"
 
         var id: String { rawValue }
 
+        static let bundled: [BuiltInSound] = [.sound1, .sound2, .sound3, .sound4, .sound5, .sound6, .sound7]
+        static let system: [BuiltInSound] = [.dictationStart, .dictationStop, .recordingStart, .recordingStop]
+
         var displayName: String {
-            String(localized: "Sound \(number)")
+            switch self {
+            case .dictationStart: return String(localized: "Dictation Start")
+            case .dictationStop: return String(localized: "Dictation Stop")
+            case .recordingStart: return String(localized: "Recording Start")
+            case .recordingStop: return String(localized: "Recording Stop")
+            default: return String(localized: "Sound \(number)")
+            }
         }
 
         var fileExtension: String {
@@ -26,11 +40,45 @@ class CustomSoundManager: ObservableObject {
                 return "wav"
             case .sound5, .sound6:
                 return "mp3"
+            case .dictationStart, .dictationStop, .recordingStart, .recordingStop:
+                return "caf"
             }
         }
 
-        var bundleURL: URL? {
-            Bundle.main.url(forResource: rawValue, withExtension: fileExtension)
+        /// Where macOS keeps the sound. These are system internals that can move between releases.
+        var systemPath: String? {
+            switch self {
+            case .dictationStart:
+                return "/System/Library/PrivateFrameworks/AssistantServices.framework/Versions/A/Resources/dt-begin.caf"
+            case .dictationStop:
+                return "/System/Library/PrivateFrameworks/AssistantServices.framework/Versions/A/Resources/dt-confirm.caf"
+            case .recordingStart:
+                return "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/begin_record.caf"
+            case .recordingStop:
+                return "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/end_record.caf"
+            default:
+                return nil
+            }
+        }
+
+        var isAvailable: Bool {
+            systemPath.map { FileManager.default.fileExists(atPath: $0) } ?? true
+        }
+
+        /// The bundled sound played when a system sound is missing.
+        var fallback: BuiltInSound {
+            switch self {
+            case .dictationStart, .recordingStart: return .sound5
+            case .dictationStop, .recordingStop: return .sound6
+            default: return self
+            }
+        }
+
+        var fileURL: URL? {
+            if let systemPath {
+                return isAvailable ? URL(fileURLWithPath: systemPath) : fallback.fileURL
+            }
+            return Bundle.main.url(forResource: rawValue, withExtension: fileExtension)
                 ?? Bundle.main.url(forResource: rawValue, withExtension: fileExtension, subdirectory: "Sounds")
         }
 
@@ -214,9 +262,9 @@ class CustomSoundManager: ObservableObject {
         case .none:
             return nil
         case .builtIn(let sound):
-            return sound.bundleURL
+            return sound.fileURL
         case .custom:
-            return storedBuiltInSound(for: type).bundleURL
+            return storedBuiltInSound(for: type).fileURL
         }
     }
 

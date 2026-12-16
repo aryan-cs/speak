@@ -3,6 +3,71 @@ import Carbon.HIToolbox
 import Combine
 import Foundation
 
+enum ModeToggleModifierKey: String, CaseIterable, Identifiable {
+    case rightOption
+    case leftOption
+    case rightCommand
+    case leftCommand
+    case rightControl
+    case leftControl
+    case rightShift
+    case leftShift
+    case function
+
+    static let userDefaultsKey = "ModeToggleModifierKey"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .rightOption: return String(localized: "Right Option")
+        case .leftOption: return String(localized: "Left Option")
+        case .rightCommand: return String(localized: "Right Command")
+        case .leftCommand: return String(localized: "Left Command")
+        case .rightControl: return String(localized: "Right Control")
+        case .leftControl: return String(localized: "Left Control")
+        case .rightShift: return String(localized: "Right Shift")
+        case .leftShift: return String(localized: "Left Shift")
+        case .function: return String(localized: "Fn")
+        }
+    }
+
+    var keyCode: UInt16 {
+        switch self {
+        case .rightOption: return UInt16(kVK_RightOption)
+        case .leftOption: return UInt16(kVK_Option)
+        case .rightCommand: return UInt16(kVK_RightCommand)
+        case .leftCommand: return UInt16(kVK_Command)
+        case .rightControl: return UInt16(kVK_RightControl)
+        case .leftControl: return UInt16(kVK_Control)
+        case .rightShift: return UInt16(kVK_RightShift)
+        case .leftShift: return UInt16(kVK_Shift)
+        case .function: return UInt16(kVK_Function)
+        }
+    }
+
+    var modifierFlags: NSEvent.ModifierFlags {
+        switch self {
+        case .rightOption, .leftOption: return [.option]
+        case .rightCommand, .leftCommand: return [.command]
+        case .rightControl, .leftControl: return [.control]
+        case .rightShift, .leftShift: return [.shift]
+        case .function: return [.function]
+        }
+    }
+
+    var withPrimaryRecordingShortcutFlags: NSEvent.ModifierFlags {
+        modifierFlags.union(.command)
+    }
+
+    static var stored: ModeToggleModifierKey {
+        guard let raw = UserDefaults.standard.string(forKey: userDefaultsKey),
+              let key = ModeToggleModifierKey(rawValue: raw)
+        else { return .rightOption }
+        return key
+    }
+}
+
 @MainActor
 final class RecorderPanelShortcutManager: ObservableObject {
     private var recorderUIManager: RecorderUIManager
@@ -86,6 +151,10 @@ final class RecorderPanelShortcutManager: ObservableObject {
         !ModeManager.shared.enabledConfigurations.isEmpty
     }
 
+    private var modeToggleModifier: ModeToggleModifierKey {
+        ModeToggleModifierKey.stored
+    }
+
     private func resetEscapeState() {
         firstEscapePressTime = nil
         activeEscapePressID = nil
@@ -124,18 +193,22 @@ final class RecorderPanelShortcutManager: ObservableObject {
             }
         }
 
-        // A Right Option tap steps to the next mode. Modifier matching is exact, so it is listened
-        // for alone (recording started with a tap) and with Command held (push-to-talk).
-        if ModeManager.shared.enabledConfigurations.count > 1, !isRightOptionAssigned {
+        // A tap of the chosen modifier steps to the next mode. Modifier matching is exact, so it is
+        // listened for alone (recording started with a tap) and with Command held (push-to-talk).
+        if ModeManager.shared.enabledConfigurations.count > 1, !isModeToggleModifierAssigned {
             shortcuts[.recorderPanelNextMode(withCommand: false)] = .modifierOnly(
-                keyCode: UInt16(kVK_RightOption), modifierFlags: [.option])
+                keyCode: modeToggleModifier.keyCode,
+                modifierFlags: modeToggleModifier.modifierFlags
+            )
             shortcuts[.recorderPanelNextMode(withCommand: true)] = .modifierOnly(
-                keyCode: UInt16(kVK_RightOption), modifierFlags: [.option, .command])
+                keyCode: modeToggleModifier.keyCode,
+                modifierFlags: modeToggleModifier.withPrimaryRecordingShortcutFlags
+            )
         }
 
         visibleRecorderMonitor.start(
             shortcuts: shortcuts,
-            // Only a tap counts, so Right Option held for ⌥1–⌥9 or a typed character does not cycle.
+            // Only a tap counts, so a held modifier for another shortcut or typed character does not cycle.
             standaloneModifierActions: [
                 .recorderPanelNextMode(withCommand: false), .recorderPanelNextMode(withCommand: true),
             ],
@@ -218,13 +291,13 @@ final class RecorderPanelShortcutManager: ObservableObject {
         )
     }
 
-    /// Right Option stays free for this when the user has not given it to another shortcut.
-    private var isRightOptionAssigned: Bool {
+    /// The chosen modifier stays free for this when the user has not given it to another shortcut.
+    private var isModeToggleModifierAssigned: Bool {
         let actions = ShortcutAction.legacyKeyboardShortcutActions
             + ModeManager.shared.configurations.map { ShortcutAction.mode($0.id) }
         return actions.contains { action in
             guard let shortcut = ShortcutStore.shortcut(for: action) else { return false }
-            return shortcut.isModifierOnly && shortcut.keyCode == UInt16(kVK_RightOption)
+            return shortcut.isModifierOnly && shortcut.keyCode == modeToggleModifier.keyCode
         }
     }
 

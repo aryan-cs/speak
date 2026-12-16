@@ -74,6 +74,10 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private var conversionBuffer: UnsafeMutablePointer<Int16>?
     private var conversionBufferSize: UInt32 = 0
 
+    // Apple voice isolation for the recording, used only on audioProcessingQueue.
+    private var voiceIsolation: VoiceIsolationProcessor?
+    private var isVoiceIsolationActive = false
+
     // Audio metering. Store bit patterns so the render callback never locks.
     private let averagePowerBits = ManagedAtomic<UInt32>(Float32(-160.0).bitPattern)
     private let peakPowerBits = ManagedAtomic<UInt32>(Float32(-160.0).bitPattern)
@@ -175,6 +179,14 @@ final class CoreAudioRecorder: @unchecked Sendable {
             teardownPreparedAudioUnit()
             throw error
         }
+
+        // Loading the isolation model takes ~150 ms, so do it before recording starts.
+        if OwnVoiceSettings.isVoiceIsolationEnabled {
+            audioProcessingQueue.async { [weak self] in
+                guard let self, self.voiceIsolation == nil else { return }
+                self.voiceIsolation = VoiceIsolationProcessor()
+            }
+        }
     }
 
     /// Discards an idle prepared AUHAL so the next recording creates a fresh connection.
@@ -200,6 +212,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
             // The output file is per recording; the AUHAL setup above is reused.
             try createOutputFile(at: url)
             resetAudioProcessingState()
+            configureVoiceIsolation()
 
             try startAudioUnit()
         } catch {
@@ -237,6 +250,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
 
         drainAudioProcessingQueue()
+        flushVoiceIsolation()
         logDroppedInputBufferCounters(context: "stop")
 
         closeOutputFile()
@@ -1023,6 +1037,45 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
     }
 
+    private func configureVoiceIsolation() {
+        let enabled = OwnVoiceSettings.isVoiceIsolationEnabled
+        audioProcessingQueue.sync {
+            if enabled, voiceIsolation == nil { voiceIsolation = VoiceIsolationProcessor() }
+            voiceIsolation?.reset()
+            isVoiceIsolationActive = enabled && voiceIsolation != nil
+        }
+    }
+
+    /// Writes the audio still inside the isolation unit before the file closes.
+    private func flushVoiceIsolation() {
+        let flush = { [self] in
+            guard isVoiceIsolationActive, let voiceIsolation, let file = audioFile else { return }
+            isVoiceIsolationActive = false
+            var tail = voiceIsolation.flush()
+            guard !tail.isEmpty else { return }
+            let frameCount = UInt32(tail.count)
+            let byteCount = tail.count * MemoryLayout<Int16>.size
+            tail.withUnsafeMutableBufferPointer { pointer in
+                var bufferList = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: frameCount * 2, mData: pointer.baseAddress)
+                )
+                let status = ExtAudioFileWrite(file, frameCount, &bufferList)
+                if status != noErr {
+                    logger.error("🎙️ Voice isolation tail write failed with status: \(status, privacy: .public)")
+                }
+                if let audioChunk = onAudioChunk, let base = pointer.baseAddress {
+                    audioChunk(Data(bytes: base, count: byteCount))
+                }
+            }
+        }
+        if DispatchQueue.getSpecific(key: audioProcessingQueueKey) != nil {
+            flush()
+        } else {
+            audioProcessingQueue.sync(execute: flush)
+        }
+    }
+
     private func resetAudioProcessingState() {
         inputWriteIndex.store(0, ordering: .relaxed)
         inputReadIndex.store(0, ordering: .relaxed)
@@ -1088,6 +1141,10 @@ final class CoreAudioRecorder: @unchecked Sendable {
                 let clipped = max(-32768.0, min(32767.0, scaled))
                 outputBuffer[i] = Int16(clipped)
             }
+        }
+
+        if isVoiceIsolationActive, let voiceIsolation {
+            voiceIsolation.process(outputBuffer, count: Int(outputFrameCount))
         }
 
         // Write to file

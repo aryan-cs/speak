@@ -305,6 +305,113 @@ struct VoiceInkTests {
         #expect(!(await rewrites("voice sync", "VoiceInk", 0.7)))
     }
 
+    // MARK: Own voice filter
+
+    /// A unit vector along `axis`, nudged toward `toward` by `blend`.
+    private func voice(_ axis: Int, toward other: Int? = nil, blend: Float = 0) -> [Float] {
+        var v = [Float](repeating: 0, count: 8)
+        v[axis] = 1 - blend
+        if let other { v[other] = blend }
+        return OwnVoiceAnalysis.normalized(v)
+    }
+
+    /// A speaker talking from `start` to `end` seconds inside window `windowID` starting at 0.
+    private func speaker(_ windowID: Int, _ start: Double, _ end: Double, _ embedding: [Float]) -> OwnVoiceLocalSpeaker {
+        let step = OwnVoiceAnalysis.frameStep
+        let frames = (0..<Int(10 / step)).map { f -> Float in
+            let t = Double(f) * step
+            return t >= start && t < end ? 1 : 0
+        }
+        return OwnVoiceLocalSpeaker(windowID: windowID, offset: 0, frames: frames, cleanSeconds: end - start, embedding: embedding)
+    }
+
+    private func isKept(_ decision: OwnVoiceAnalysis.Decision, at seconds: Double) -> Bool {
+        decision.keep[min(decision.keep.count - 1, Int(seconds / OwnVoiceAnalysis.frameStep))]
+    }
+
+    @Test func ownVoiceFilterLeavesASingleVoiceAlone() {
+        let profile = voice(0)
+        let decision = OwnVoiceAnalysis.decide(
+            speakers: [speaker(0, 0.5, 9, voice(0, toward: 1, blend: 0.3))],
+            stretches: [], profile: profile, totalSamples: 160_000)
+        #expect(!decision.mutesAnything)
+    }
+
+    @Test func ownVoiceFilterMutesSomeoneTalkingAfterYou() {
+        let profile = voice(0)
+        let decision = OwnVoiceAnalysis.decide(
+            speakers: [speaker(0, 0, 5, voice(0)), speaker(0, 5.3, 9.5, voice(3))],
+            stretches: [], profile: profile, totalSamples: 160_000)
+        #expect(isKept(decision, at: 2))
+        #expect(isKept(decision, at: 5.1))  // the cushion after your last word
+        #expect(!isKept(decision, at: 7))
+        #expect(decision.voices.filter(\.kept).count == 1)
+    }
+
+    @Test func ownVoiceFilterKeepsYourVoiceWhenTheSegmenterSplitsIt() {
+        // Your voice as two speakers in one window: one sounds less like the profile than the
+        // margin allows, but it matches your main voice in this recording.
+        let profile = voice(0)
+        let main = voice(0, toward: 2, blend: 0.5)
+        let split = voice(2, toward: 0, blend: 0.24)
+        let decision = OwnVoiceAnalysis.decide(
+            speakers: [speaker(0, 0, 6, main), speaker(0, 6.5, 8, split)],
+            stretches: [], profile: profile, totalSamples: 160_000)
+        #expect(OwnVoiceAnalysis.dot(split, profile) < 0.45)
+        #expect(OwnVoiceAnalysis.dot(split, main) >= 0.5)
+        #expect(!decision.mutesAnything)
+    }
+
+    @Test func ownVoiceFilterMutesAStretchThatDoesNotSoundLikeYou() {
+        // The segmenter lumped someone else's sentence (6–8 s) into your speaker.
+        let profile = voice(0)
+        let you = speaker(0, 0, 8, voice(0))
+        let step = OwnVoiceAnalysis.frameStep
+        func frames(_ start: Double, _ end: Double) -> [Int] { Array(Int(start / step)..<Int(end / step)) }
+        let stretches = [
+            OwnVoiceStretchScore(group: 0, frames: frames(0, 1.5), score: 0.7),
+            OwnVoiceStretchScore(group: 0, frames: frames(3, 4.5), score: 0.65),
+            OwnVoiceStretchScore(group: 0, frames: frames(6, 7.5), score: 0.05),
+            OwnVoiceStretchScore(group: 0, frames: frames(6.5, 8), score: 0.02),
+        ]
+        let decision = OwnVoiceAnalysis.decide(speakers: [you], stretches: stretches, profile: profile, totalSamples: 160_000)
+        #expect(isKept(decision, at: 1))
+        #expect(isKept(decision, at: 4))
+        #expect(!isKept(decision, at: 7))
+        #expect(decision.mutedStretches == 1)
+    }
+
+    @Test func ownVoiceFilterNeverMutesOverlappingSpeechOnAStretch() {
+        // Someone talks over you (4–6 s); a low stretch score there may have measured them.
+        let profile = voice(0)
+        let step = OwnVoiceAnalysis.frameStep
+        let stretches = [
+            OwnVoiceStretchScore(group: 1, frames: Array(Int(4 / step)..<Int(5.5 / step)), score: 0.0)
+        ]
+        let decision = OwnVoiceAnalysis.decide(
+            speakers: [speaker(0, 0, 8, voice(0)), speaker(0, 4, 6, voice(3))],
+            stretches: stretches, profile: profile, totalSamples: 160_000)
+        #expect(isKept(decision, at: 5))
+    }
+
+    @Test func ownVoiceFilterRepeatsShortAudioInsteadOfPaddingWithSilence() {
+        let samples = [Float](repeating: 0.5, count: 48_000)
+        let (window, real) = OwnVoiceAnalysis.analysisWindow(samples, begin: 0)
+        #expect(window.count == OwnVoiceAnalysis.windowSamples)
+        #expect(real == 48_000)
+        #expect(window[60_000] == 0.5)
+        #expect(window.suffix(1_000).contains(0.5))
+    }
+
+    @Test func voiceIsolationDelaysAudioAndReturnsTheTailOnFlush() throws {
+        let processor = try #require(VoiceIsolationProcessor())
+        #expect(processor.latencyFrames > 0)
+        var samples = (0..<16_000).map { Int16(8_000 * sin(Double($0) * 0.05)) }
+        samples.withUnsafeMutableBufferPointer { processor.process($0.baseAddress!, count: $0.count) }
+        let tail = processor.flush()
+        #expect(tail.count == processor.latencyFrames)
+    }
+
     @MainActor
     @Test func autoLearnTellsMisheardNamesFromEverydayWords() {
         // Misheard names seen in real runs; automatic language detection accepted them as words.
@@ -315,5 +422,20 @@ struct VoiceInkTests {
             #expect(AutoLearnEverydayWordGuard.isEverydayWord(everyday), "\(everyday)")
         }
         #expect(!AutoLearnEverydayWordGuard.isEverydayWord("super base"))
+    }
+
+    @Test func macOSSoundsPlayFromTheSystemAndFallBackWhenMissing() {
+        for sound in CustomSoundManager.BuiltInSound.system {
+            let path = sound.systemPath!
+            let url = sound.fileURL
+            if FileManager.default.fileExists(atPath: path) {
+                #expect(url?.path == path, "\(sound)")
+            } else {
+                #expect(url == sound.fallback.fileURL, "\(sound)")
+            }
+        }
+        #expect(CustomSoundManager.BuiltInSound.dictationStart.fallback == .sound5)
+        #expect(CustomSoundManager.BuiltInSound.dictationStop.fallback == .sound6)
+        #expect(Set(CustomSoundManager.BuiltInSound.bundled + CustomSoundManager.BuiltInSound.system) == Set(CustomSoundManager.BuiltInSound.allCases))
     }
 }

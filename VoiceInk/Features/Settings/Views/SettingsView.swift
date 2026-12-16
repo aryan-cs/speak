@@ -26,6 +26,7 @@ struct SettingsView: View {
         .systemValue
     @AppStorage(FinishAndSendSettings.key) private var finishAndSendKey = FinishAndSendKey.none.rawValue
     @AppStorage(RecorderWaveformStyle.userDefaultsKey) private var recorderWaveformStyle = RecorderWaveformStyle.classic
+    @AppStorage(ModeToggleModifierKey.userDefaultsKey) private var modeToggleModifier = ModeToggleModifierKey.rightOption
     @State private var showResetOnboardingAlert = false
     @State private var showLanguageRestartAlert = false
     @State private var cancelRecordingShortcutRecorderResetID = 0
@@ -229,6 +230,14 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
+
+                Picker("Mode Toggle Key", selection: $modeToggleModifier) {
+                    ForEach(ModeToggleModifierKey.allCases) { key in
+                        Text(key.displayName).tag(key)
+                    }
+                }
+                .pickerStyle(.menu)
+                .help("Tap this key while the recorder is open to switch to the next mode.")
             }
 
             Section("General") {

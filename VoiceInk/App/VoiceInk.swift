@@ -182,6 +182,7 @@ struct VoiceInkApp: App {
         }
 
         AppShortcuts.updateAppShortcutParameters()
+        OwnVoiceFilter.shared.prepareIfEnabled()
 
         let statsMigrationTask = SessionMetricMigrationService.shared.runStatsMigrationIfNeeded(
             modelContainer: resolvedContainer)
