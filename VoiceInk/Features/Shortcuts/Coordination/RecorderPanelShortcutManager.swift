@@ -12,6 +12,7 @@ enum ModeToggleModifierKey: String, CaseIterable, Identifiable {
     case leftControl
     case rightShift
     case leftShift
+    case backtick
     case function
 
     static let userDefaultsKey = "ModeToggleModifierKey"
@@ -28,6 +29,7 @@ enum ModeToggleModifierKey: String, CaseIterable, Identifiable {
         case .leftControl: return String(localized: "Left Control")
         case .rightShift: return String(localized: "Right Shift")
         case .leftShift: return String(localized: "Left Shift")
+        case .backtick: return String(localized: "Backtick (`")
         case .function: return String(localized: "Fn")
         }
     }
@@ -42,6 +44,7 @@ enum ModeToggleModifierKey: String, CaseIterable, Identifiable {
         case .leftControl: return UInt16(kVK_Control)
         case .rightShift: return UInt16(kVK_RightShift)
         case .leftShift: return UInt16(kVK_Shift)
+        case .backtick: return UInt16(kVK_ANSI_Grave)
         case .function: return UInt16(kVK_Function)
         }
     }
@@ -53,17 +56,28 @@ enum ModeToggleModifierKey: String, CaseIterable, Identifiable {
         case .rightControl, .leftControl: return [.control]
         case .rightShift, .leftShift: return [.shift]
         case .function: return [.function]
+        case .backtick: return []
         }
     }
 
     var withPrimaryRecordingShortcutFlags: NSEvent.ModifierFlags {
-        modifierFlags.union(.command)
+        if self == .backtick {
+            return .command
+        }
+        return modifierFlags.union(.command)
+    }
+
+    var isModifierKey: Bool {
+        switch self {
+        case .backtick: return false
+        default: return true
+        }
     }
 
     static var stored: ModeToggleModifierKey {
         guard let raw = UserDefaults.standard.string(forKey: userDefaultsKey),
               let key = ModeToggleModifierKey(rawValue: raw)
-        else { return .rightOption }
+        else { return .backtick }
         return key
     }
 }
@@ -193,25 +207,39 @@ final class RecorderPanelShortcutManager: ObservableObject {
             }
         }
 
-        // A tap of the chosen modifier steps to the next mode. Modifier matching is exact, so it is
-        // listened for alone (recording started with a tap) and with Command held (push-to-talk).
+        // A tap of the chosen key steps to the next mode.
+        // For modifier keys, we use modifier-only detection. For regular keys (like backtick), we use regular key shortcuts.
         if ModeManager.shared.enabledConfigurations.count > 1, !isModeToggleModifierAssigned {
-            shortcuts[.recorderPanelNextMode(withCommand: false)] = .modifierOnly(
-                keyCode: modeToggleModifier.keyCode,
-                modifierFlags: modeToggleModifier.modifierFlags
-            )
-            shortcuts[.recorderPanelNextMode(withCommand: true)] = .modifierOnly(
-                keyCode: modeToggleModifier.keyCode,
-                modifierFlags: modeToggleModifier.withPrimaryRecordingShortcutFlags
-            )
+            if modeToggleModifier.isModifierKey {
+                shortcuts[.recorderPanelNextMode(withCommand: false)] = .modifierOnly(
+                    keyCode: modeToggleModifier.keyCode,
+                    modifierFlags: modeToggleModifier.modifierFlags
+                )
+                shortcuts[.recorderPanelNextMode(withCommand: true)] = .modifierOnly(
+                    keyCode: modeToggleModifier.keyCode,
+                    modifierFlags: modeToggleModifier.withPrimaryRecordingShortcutFlags
+                )
+            } else {
+                // Regular key (e.g., backtick) - use key shortcut with no modifiers
+                shortcuts[.recorderPanelNextMode(withCommand: false)] = .key(
+                    keyCode: modeToggleModifier.keyCode,
+                    modifierFlags: []
+                )
+                shortcuts[.recorderPanelNextMode(withCommand: true)] = .key(
+                    keyCode: modeToggleModifier.keyCode,
+                    modifierFlags: .command
+                )
+            }
         }
+
+        let standaloneActions: Set<ShortcutAction> = modeToggleModifier.isModifierKey
+            ? [.recorderPanelNextMode(withCommand: false), .recorderPanelNextMode(withCommand: true)]
+            : []
 
         visibleRecorderMonitor.start(
             shortcuts: shortcuts,
             // Only a tap counts, so a held modifier for another shortcut or typed character does not cycle.
-            standaloneModifierActions: [
-                .recorderPanelNextMode(withCommand: false), .recorderPanelNextMode(withCommand: true),
-            ],
+            standaloneModifierActions: standaloneActions,
             onShortcutDown: { [weak self] action, _ in
                 Task { @MainActor in
                     await self?.handleRecorderPanelShortcut(action)
@@ -291,13 +319,18 @@ final class RecorderPanelShortcutManager: ObservableObject {
         )
     }
 
-    /// The chosen modifier stays free for this when the user has not given it to another shortcut.
+    /// The chosen key stays free for this when the user has not given it to another shortcut.
     private var isModeToggleModifierAssigned: Bool {
         let actions = ShortcutAction.legacyKeyboardShortcutActions
             + ModeManager.shared.configurations.map { ShortcutAction.mode($0.id) }
         return actions.contains { action in
             guard let shortcut = ShortcutStore.shortcut(for: action) else { return false }
-            return shortcut.isModifierOnly && shortcut.keyCode == modeToggleModifier.keyCode
+            if modeToggleModifier.isModifierKey {
+                return shortcut.isModifierOnly && shortcut.keyCode == modeToggleModifier.keyCode
+            } else {
+                // For regular keys, check if the key is used as a regular key shortcut
+                return shortcut.kind == .key && shortcut.keyCode == modeToggleModifier.keyCode
+            }
         }
     }
 

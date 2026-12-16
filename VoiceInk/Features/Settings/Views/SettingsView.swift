@@ -26,7 +26,7 @@ struct SettingsView: View {
         .systemValue
     @AppStorage(FinishAndSendSettings.key) private var finishAndSendKey = FinishAndSendKey.none.rawValue
     @AppStorage(RecorderWaveformStyle.userDefaultsKey) private var recorderWaveformStyle = RecorderWaveformStyle.classic
-    @AppStorage(ModeToggleModifierKey.userDefaultsKey) private var modeToggleModifier = ModeToggleModifierKey.rightOption
+    @AppStorage(ModeToggleModifierKey.userDefaultsKey) private var modeToggleModifier = ModeToggleModifierKey.backtick
     @State private var showResetOnboardingAlert = false
     @State private var showLanguageRestartAlert = false
     @State private var cancelRecordingShortcutRecorderResetID = 0
